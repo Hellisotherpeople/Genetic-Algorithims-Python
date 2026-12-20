@@ -1,9 +1,34 @@
 # Genetic-Algorithims-Python
-Some fun code I wrote. One file does string matching and another one solves the Knapsack problem. 
 
+Two Genetic Algorithm implementations in Python:
 
-The Knapsack problem is solved using a python implementation of bitarrays. Each gene is repersented with as an array of actual bits, not bloated bools or worse yet, ints.  Such a design decision was made because I am solving the 0-1 knapsack problem. It's trivial to replace these bitarrays with normal lists and convert this GA To one that can solve the more general knapsack problem.
+- `genetic_knapsack.py` — solves the 0-1 Knapsack problem using `bitarray` chromosomes (actual bits instead of bloated bool/int lists) with truncation selection.
+- `genetic_string_matching.py` — evolves a population of strings to match any target phrase using Hamming distance fitness.
 
-I also used techniques like pre-allocating memory in my lists of bitarrays (I know the size ahead of time and want to avoid repeated appends).
+## Quickstart
 
-I'm impressed by the results I can achieve and may use this to make my Skyrim runs more fun :)
+Run both demos in one command with `uvx`:
+
+```bash
+uvx --from git+https://github.com/Hellisotherpeople/Genetic-Algorithims-Python ga-demo
+```
+
+Or run individual subcommands:
+
+```bash
+uvx --from git+https://github.com/Hellisotherpeople/Genetic-Algorithims-Python ga-demo knapsack --max-weight 250 --generations 200
+uvx --from git+https://github.com/Hellisotherpeople/Genetic-Algorithims-Python ga-demo string-match --target "Hello, World!"
+```
+
+Both scripts are also directly runnable:
+
+```bash
+uv run python genetic_knapsack.py --verbose
+uv run python genetic_string_matching.py --target "Hello!" --verbose
+```
+
+## Development
+
+```bash
+uv run pytest
+```

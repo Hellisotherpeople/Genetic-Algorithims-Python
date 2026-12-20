@@ -1,174 +1,202 @@
-from bitarray import bitarray
-from itertools import islice, dropwhile, filterfalse, compress, accumulate, takewhile, chain
-from functools import reduce
+"""0-1 Knapsack solver using a bitarray-backed Genetic Algorithm."""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from itertools import chain, compress
 import random
-from random import randint
-import operator
-from collections import deque
+
+from bitarray import bitarray
+
+DEFAULT_ITEMS = [
+    20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120,
+    130, 140, 150, 160, 170, 180, 190, 200, 210, 220,
+]
+DEFAULT_WEIGHTS = [
+    2, 12, 14, 18, 19, 21, 23, 30, 33, 35, 37,
+    39, 40, 43, 48, 49, 60, 68, 70, 78, 80,
+]
+DEFAULT_PROFITS = [
+    200, 300, 400, 500, 600, 700, 800, 950, 980, 100, 300,
+    300, 140, 190, 160, 230, 180, 300, 200, 350, 680,
+]
 
 
+@dataclass(frozen=True)
+class KnapsackSolution:
+    gene: bitarray
+    profit: int
+    weight: int
+    feasible: bool
+    selected_items: list[int]
 
-def random_bool_list(num_of_bools):
-    return [random.choice([True, False]) for i in range(0, num_of_bools)]
+
+def random_bool_list(num_of_bools: int, rng: random.Random | None = None) -> list[bool]:
+    r = rng if rng is not None else random
+    return [r.choice([True, False]) for _ in range(num_of_bools)]
+
 
 class Knapsack:
+    """Genetic algorithm solver for the 0-1 Knapsack problem using bitarrays."""
 
-    # TODO: Random bitset function
+    def __init__(
+        self,
+        items: Sequence[int],
+        weights: Sequence[int],
+        profits: Sequence[int],
+        num_genes: int = 60,
+        max_weight: int = 250,
+        num_iterations: int = 200,
+        seed: int | None = None,
+    ) -> None:
+        if not (len(items) == len(weights) == len(profits)):
+            raise ValueError("items, weights, and profits must have the same length")
+        if len(items) == 0:
+            raise ValueError("items must be non-empty")
+        if num_genes < 2:
+            raise ValueError("num_genes must be at least 2")
 
-    def __init__(self, items, weights, profits, num_genes, max_weight, num_iterations):
-        self.items = items
+        self.items = list(items)
         self.itemlen = len(items)
-        self.weights = weights
-        self.profits = profits
+        self.weights = list(weights)
+        self.profits = list(profits)
         self.num_genes = num_genes
-        self.genes = num_genes * [None]
+        self.genes: list[bitarray] = []
         self.max_weight = max_weight
         self.num_iterations = num_iterations
+        self.rng = random.Random(seed)
+        self.best_solution: KnapsackSolution | None = None
 
+    def randomize_genes(self) -> list[bitarray]:
+        return [
+            bitarray(random_bool_list(self.itemlen, rng=self.rng))
+            for _ in range(self.num_genes)
+        ]
 
+    def compute_fitness_for_gene(self, values: Sequence[int], gene: bitarray) -> int:
+        return sum(compress(values, gene))
 
-    def randomize_genes(self):
-        generated_genes = self.num_genes * [None]
-        for i in range(0, self.num_genes):
-            generated_genes[i] = bitarray(random_bool_list(self.itemlen))
-        return generated_genes
+    def crossover(self, bitarr1: bitarray, bitarr2: bitarray) -> tuple[bitarray, bitarray]:
+        if self.itemlen <= 1:
+            return bitarr1.copy(), bitarr2.copy()
+        r = self.rng.randint(1, self.itemlen - 1)
+        return bitarr1[:r] + bitarr2[r:], bitarr2[:r] + bitarr1[r:]
 
-    def get_fitness_indexs(self, population):
-        # shouldn't need this
-        fitness_indexes = []
-        for index, elem in enumerate(population):
-            if elem is True:
-                fitness_indexes.append(index)
-        return fitness_indexes
-
-    def compute_fitness_for_gene(self, to_reduce, gene):
-        compressed = compress(to_reduce, gene)
-        # we want to use accumulate for the future time when we want to throw out all genes whose weight goes over the limit
-        return reduce(lambda x, y: x+y, compressed, 0)
-        #return takewhile(lambda x: x < self.max_weight, accumulate(compressed, operator.add))
-
-    def get_final_fitness(self, n, iterable):
-        # modified tail - we only want the final value, not an iterator to it
-        return next(iter(deque(iterable, maxlen=n)))
-
-    def crossover(self, bitarr1, bitarr2):
-        r = randint(1, self.itemlen)
-        return bitarr1[:r] + bitarr2[r:], bitarr2[:r]+bitarr1[r:]
-
-    def pairwise(self, iterable):
-        # modified pairwise, s0(s1).. s2(s3) ... s4(s5).....
-        i = iter(iterable)
+    @staticmethod
+    def pairwise(iterable: Iterable[bitarray]) -> Iterator[tuple[bitarray, bitarray]]:
+        """Yield non-overlapping pairs (s0, s1), (s2, s3), ... safely on Python 3.7+."""
+        it = iter(iterable)
         while True:
-            yield next(i), next(i)
+            try:
+                first = next(it)
+                second = next(it)
+            except StopIteration:
+                return
+            yield first, second
 
-    def mutate(self, bitarr, probability):
-        # random bit flip
-        for i in range(0, self.itemlen):
-            if random.random() < probability:
-                bitarr[i] = not bitarr[i]
-        return bitarr
+    def mutate(self, bitarr: bitarray, probability: float) -> bitarray:
+        mutated = bitarr.copy()
+        for i in range(self.itemlen):
+            if self.rng.random() < probability:
+                mutated[i] = not mutated[i]
+        return mutated
 
-    def gen_children(self, population_list):
-        children_list = self.num_genes * [None]
-        i = 0
-        for ba1, ba2 in self.pairwise(population_list):
+    def gen_children(self, population_list: list[bitarray]) -> list[bitarray]:
+        base_rate = min(0.25, 2.0 / max(self.itemlen, 1))
+        children: list[bitarray] = []
+        parents = list(population_list)
+        self.rng.shuffle(parents)
+        for ba1, ba2 in self.pairwise(parents):
             child1, child2 = self.crossover(ba1, ba2)
-            mut_child1 = self.mutate(child1, 0.7)
-            mut_child2 = self.mutate(child2, 0.3)
-            children_list[i] = mut_child1
-            children_list[i + 1] = mut_child2
-            i = i + 2
-        return children_list
+            children.append(self.mutate(child1, base_rate))
+            children.append(self.mutate(child2, min(0.5, base_rate * 2.0)))
+        if len(children) < self.num_genes:
+            children.append(self.mutate(parents[-1], base_rate))
+        return children[: self.num_genes]
 
-    def compute_weights_values(self, population_list):
-        fitness_size = self.num_genes * 2 
-        values_list = fitness_size * [None]
-        for index, a_gene in enumerate(population_list):
-            canidate = True
-            value = self.compute_fitness_for_gene(self.profits, a_gene)
-            weight = self.compute_fitness_for_gene(self.weights, a_gene)
-            if weight > self.max_weight: 
-                canidate = False
-            values_list[index] = (a_gene, value, weight, canidate)# profit, weight
-        maximized_profits = sorted(values_list, key=lambda x: x[1], reverse=True)
-        sorted_list = sorted(maximized_profits, key=lambda x: x[3], reverse=True)
-        return sorted_list
+    def compute_weights_values(
+        self, population_list: Iterable[bitarray]
+    ) -> list[tuple[bitarray, int, int, bool]]:
+        evaluated: list[tuple[bitarray, int, int, bool]] = []
+        for gene in population_list:
+            value = self.compute_fitness_for_gene(self.profits, gene)
+            weight = self.compute_fitness_for_gene(self.weights, gene)
+            feasible = weight <= self.max_weight
+            evaluated.append((gene, value, weight, feasible))
+        # Feasible solutions first (highest profit); infeasible ordered by lowest weight
+        evaluated.sort(
+            key=lambda x: (x[3], x[1] if x[3] else -x[2]),
+            reverse=True,
+        )
+        return evaluated
 
+    @staticmethod
+    def truncation_selection(
+        selection_list: list[tuple[bitarray, int, int, bool]], num: int
+    ) -> list[tuple[bitarray, int, int, bool]]:
+        return selection_list[:num]
 
-    def truncation_selection(self, selection_list, num):
-        selection = selection_list[0:num]
-        return selection
+    def genetic_knapsack(self, verbose: bool = False) -> KnapsackSolution:
+        self.genes = self.randomize_genes()
+        best: tuple[bitarray, int, int, bool] | None = None
 
-    def genetic_knapsack(self):
-        randomized_genes = self.randomize_genes()
-        self.genes = randomized_genes
-        #print(self.genes)
-        iteration = 0
-        stop = False
-        the_best = 0
-        while stop is False:
+        for iteration in range(self.num_iterations):
             children_list = self.gen_children(self.genes)
             combined_list = chain(self.genes, children_list)
             fit_list = self.compute_weights_values(combined_list)
             best_half = self.truncation_selection(fit_list, self.num_genes)
-            best = best_half[0]
-            if best != the_best:
-                print("----------------ITERATION NUM:" + str(iteration))
-                print(best)
-            iteration = iteration + 1
-            the_best = best
-            self.genes = [i[0] for i in best_half] # Prematurly converging... need to guarantee some randomness 
-            #for i in range(self.itemlen, self.itemlen - 10, -1):
-            #    self.genes[i] == randomized_genes[i]
-            if iteration > self.num_iterations:
-                stop = True
-                print("BEST FOUND:")
-                print(best)
-        return self.genes
+            candidate_best = best_half[0]
+            if best is None or candidate_best[1:] != best[1:]:
+                best = candidate_best
+                if verbose:
+                    print(
+                        f"gen {iteration:4d} | profit={best[1]:6d} | "
+                        f"weight={best[2]:4d}/{self.max_weight} | feasible={best[3]}"
+                    )
+            self.genes = [entry[0] for entry in best_half]
+
+        assert best is not None
+        selected = [item for item, chosen in zip(self.items, best[0]) if chosen]
+        self.best_solution = KnapsackSolution(
+            gene=best[0].copy(),
+            profit=best[1],
+            weight=best[2],
+            feasible=best[3],
+            selected_items=selected,
+        )
+        return self.best_solution
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Solve the 0-1 Knapsack problem with a bitarray Genetic Algorithm."
+    )
+    parser.add_argument("--max-weight", type=int, default=250, help="Knapsack weight capacity.")
+    parser.add_argument("--population", type=int, default=60, help="Population size.")
+    parser.add_argument("--generations", type=int, default=200, help="Number of generations.")
+    parser.add_argument("--seed", type=int, default=42, help="Random seed.")
+    parser.add_argument("--verbose", action="store_true", help="Print generation improvements.")
+    args = parser.parse_args(argv)
 
-items=[20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120,
-         130, 140, 150, 160, 170, 180, 190, 200, 210, 220]
-
-weights=[2, 12, 14, 18, 19, 21, 23, 30, 33, 35, 37,
-           39, 40, 43, 48, 49, 60, 68, 70, 78, 80]
-
-profits=[200, 300, 400, 500, 600, 700, 800, 950, 980, 100, 300,
-           300, 140, 190, 160, 230, 180, 300, 200, 350, 680]
-
-def random_list(upto, num_of_nums):
-    return random.sample(range(1, upto), num_of_nums)
-
-
-random_profits = random_list(100000, 1000)
-random_weights = random_list(10000, 1000)
-random_items = random_weights
-
-
-a_knapsack = Knapsack(random_items, random_weights, random_profits, 100, 2500000, 20000)
-
-gene1 = a_knapsack.genetic_knapsack()
-
-#gene2 = a_knapsack.randomize_genes()
-#children = a_knapsack.gen_children(gene2)
-#print(children)
-#print(a_knapsack.mutate(gene2, 0.5))
-
-# print(a_knapsack.mutate(gene1, 0.3))
-#pairwise_genes=a_knapsack.compute_fitness_for_gene(weights, gene1)
-
-#gene_list = a_knapsack.compute_weights_values(chain(gene2, children))
-#maximized_profits = sorted(gene_list, key=lambda x: x[1], reverse=True)
-
-#minimized_weights = sorted(maximized_profits, key=lambda x: x[3], reverse=True)
+    solver = Knapsack(
+        DEFAULT_ITEMS,
+        DEFAULT_WEIGHTS,
+        DEFAULT_PROFITS,
+        num_genes=args.population,
+        max_weight=args.max_weight,
+        num_iterations=args.generations,
+        seed=args.seed,
+    )
+    sol = solver.genetic_knapsack(verbose=args.verbose)
+    print(
+        f"Knapsack GA | generations={args.generations} | capacity={args.max_weight} | "
+        f"best_profit={sol.profit} | weight={sol.weight} | feasible={sol.feasible} | "
+        f"items_picked={len(sol.selected_items)}/{len(DEFAULT_ITEMS)}"
+    )
+    return 0
 
 
-#print(a_knapsack.truncation_selection(gene_list, 100)[0])
-# print(gene1, gene2)
-
-
-# new_gene1, new_gene2 = a_knapsack.crossover(gene1, gene2)
-
-# print("crossed over genes:")
-# print(new_gene1, new_gene2)
+if __name__ == "__main__":
+    raise SystemExit(main())
